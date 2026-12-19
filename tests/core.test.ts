@@ -1,0 +1,141 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createApp } from '../src/app';
+import { registerSchema } from '../src/modules/auth/auth.validator';
+import { checkoutSchema } from '../src/modules/orders/orders.validator';
+import { createProductSchema } from '../src/modules/products/products.validator';
+import {
+  comparePassword,
+  hashPassword,
+  PASSWORD_POLICY_REGEX,
+} from '../src/utils/password';
+import { slugify } from '../src/utils/slugify';
+
+test('Password policy enforces >=6 chars, 1 uppercase, 1 lowercase', () => {
+  assert.equal(PASSWORD_POLICY_REGEX.test('abc123'), false);
+  assert.equal(PASSWORD_POLICY_REGEX.test('ABC123'), false);
+  assert.equal(PASSWORD_POLICY_REGEX.test('Ab1'), false);
+  assert.equal(PASSWORD_POLICY_REGEX.test('Green1'), true);
+});
+
+test('Password hashing and comparison work securely', async () => {
+  const hash = await hashPassword('GreenBasket1');
+  assert.notEqual(hash, 'GreenBasket1');
+  assert.equal(await comparePassword('GreenBasket1', hash), true);
+  assert.equal(await comparePassword('WrongPass1', hash), false);
+});
+
+test('slugify normalizes store and category names', () => {
+  assert.equal(slugify('Fresh Produce & Greens!'), 'fresh-produce-greens');
+  assert.equal(slugify('  Meadowbrook Market '), 'meadowbrook-market');
+});
+
+test('registerSchema rejects ADMIN role and weak passwords', () => {
+  const adminAttempt = registerSchema.safeParse({
+    name: 'Test User',
+    email: 'admin@test.com',
+    password: 'Password1',
+    role: 'ADMIN',
+  });
+  assert.equal(adminAttempt.success, false);
+
+  const weakPass = registerSchema.safeParse({
+    name: 'Test User',
+    email: 'user@test.com',
+    password: 'password',
+    role: 'CUSTOMER',
+  });
+  assert.equal(weakPass.success, false);
+
+  const validCustomer = registerSchema.safeParse({
+    name: 'Nadia Rahman',
+    email: 'nadia@test.com',
+    photoUrl: 'https://example.com/photo.jpg',
+    password: 'Password1',
+    role: 'CUSTOMER',
+  });
+  assert.equal(validCustomer.success, true);
+});
+
+test('createProductSchema rejects discountedPrice >= regularPrice', () => {
+  const invalid = createProductSchema.safeParse({
+    name: 'Avocados',
+    description: 'Fresh organic avocados',
+    imageUrl: 'https://example.com/avo.jpg',
+    categoryId: '507f1f77bcf86cd799439011',
+    regularPrice: 5,
+    discountedPrice: 6,
+    unit: '500g',
+    stockQty: 10,
+  });
+  assert.equal(invalid.success, false);
+
+  const valid = createProductSchema.safeParse({
+    name: 'Avocados',
+    description: 'Fresh organic avocados',
+    imageUrl: 'https://example.com/avo.jpg',
+    categoryId: '507f1f77bcf86cd799439011',
+    regularPrice: 6,
+    discountedPrice: 4.5,
+    unit: '500g',
+    stockQty: 10,
+  });
+  assert.equal(valid.success, true);
+});
+
+test('checkoutSchema validates delivery fields', () => {
+  const invalid = checkoutSchema.safeParse({
+    customerName: 'A',
+    contactNumber: '123',
+    deliveryAddress: 'short',
+    paymentMethod: 'COD',
+  });
+  assert.equal(invalid.success, false);
+
+  const valid = checkoutSchema.safeParse({
+    customerName: 'Nadia Rahman',
+    contactNumber: '+8801711000000',
+    deliveryAddress: 'House 12, Road 4, Dhanmondi, Dhaka',
+    paymentMethod: 'SSLCOMMERZ',
+  });
+  assert.equal(valid.success, true);
+});
+
+test('Express app enforces auth, validation, and 404 contracts', async () => {
+  const app = createApp();
+  const server = app.listen(0);
+
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Unexpected server address');
+    }
+    const baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
+
+    const healthRes = await fetch(`${baseUrl}/health`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as { success: boolean };
+    assert.equal(healthJson.success, true);
+
+    const meRes = await fetch(`${baseUrl}/auth/me`);
+    assert.equal(meRes.status, 401);
+
+    const adminRes = await fetch(`${baseUrl}/admin/managers`);
+    assert.equal(adminRes.status, 401);
+
+    const managerOrdersRes = await fetch(`${baseUrl}/orders/manager/mine`);
+    assert.equal(managerOrdersRes.status, 401);
+
+    const aiBadRes = await fetch(`${baseUrl}/ai/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '' }),
+    });
+    assert.equal(aiBadRes.status, 400);
+
+    const notFoundRes = await fetch(`${baseUrl}/does-not-exist`);
+    assert.equal(notFoundRes.status, 404);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
