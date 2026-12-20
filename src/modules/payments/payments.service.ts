@@ -69,11 +69,16 @@ export function verifySslCommerzSignature(
     .join('&');
 
   const computed = crypto.createHash('md5').update(hashString).digest('hex');
-  return computed === payload.verify_sign;
+  const expectedBuf = Buffer.from(computed, 'utf8');
+  const receivedBuf = Buffer.from(String(payload.verify_sign).toLowerCase(), 'utf8');
+  if (expectedBuf.length !== receivedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuf, receivedBuf);
 }
 
 function sanitizeGatewayPayload(payload: Record<string, string>): Record<string, string> {
-  const blockedKeys = new Set(['store_id', 'store_passwd']);
+  const blockedKeys = new Set(['store_id', 'store_passwd', 'verify_sign', 'verify_sign_sha2']);
   const sanitized: Record<string, string> = {};
   for (const [key, value] of Object.entries(payload)) {
     if (!blockedKeys.has(key.toLowerCase())) {
