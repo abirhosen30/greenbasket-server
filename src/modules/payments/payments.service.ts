@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { getDb } from '../../config/db';
 import { env } from '../../config/env';
 import { OrderDocument, ProductDocument, TransactionDocument, UserDocument } from '../../types';
@@ -25,6 +26,50 @@ export function isValidSslValidationResponse(
     !data.currency || data.currency.toUpperCase() === expected.currency.toUpperCase();
 
   return validStatus && amountMatches && tranMatches && currencyMatches;
+}
+
+/**
+ * Verifies SSLCommerz's official MD5 `verify_sign` payload signature using `MD5(store_passwd)`.
+ * Used when Sandbox Mobile Banking simulators omit `val_id` but include a signed `verify_sign`.
+ */
+export function verifySslCommerzSignature(
+  payload: Record<string, string>,
+  storeId: string,
+  storePasswd: string
+): boolean {
+  if (!payload.verify_sign || !payload.verify_key || !storeId || !storePasswd) {
+    return false;
+  }
+
+  if (payload.store_id && payload.store_id !== storeId) {
+    return false;
+  }
+
+  const keys = payload.verify_key
+    .split(',')
+    .map((k) => k.trim())
+    .filter(Boolean);
+
+  if (keys.length === 0) return false;
+
+  const params: Record<string, string> = {};
+  for (const key of keys) {
+    if (key === 'store_id' && !payload.store_id) {
+      params[key] = storeId;
+    } else {
+      params[key] = payload[key] ?? '';
+    }
+  }
+
+  params.store_passwd = crypto.createHash('md5').update(storePasswd).digest('hex');
+
+  const hashString = Object.keys(params)
+    .sort()
+    .map((key) => `${key}=${params[key]}`)
+    .join('&');
+
+  const computed = crypto.createHash('md5').update(hashString).digest('hex');
+  return computed === payload.verify_sign;
 }
 
 function sanitizeGatewayPayload(payload: Record<string, string>): Record<string, string> {
@@ -163,11 +208,33 @@ export async function processPaymentSuccess(payload: Record<string, string>) {
   }
 
   const sanitizedPayload = sanitizeGatewayPayload(payload);
-  const isVerified = await verifyWithSslValidationApi(valId, {
-    tranId: tx.tranId,
-    amount: tx.amount,
-    currency: tx.currency,
-  });
+  let isVerified = false;
+
+  if (valId) {
+    isVerified = await verifyWithSslValidationApi(valId, {
+      tranId: tx.tranId,
+      amount: tx.amount,
+      currency: tx.currency,
+    });
+  } else if (!env.SSLCOMMERZ_IS_LIVE) {
+    // SSLCommerz Sandbox Mobile Banking simulator omits val_id and signs payload via verify_sign
+    const sigValid = verifySslCommerzSignature(
+      payload,
+      env.SSLCOMMERZ_STORE_ID,
+      env.SSLCOMMERZ_STORE_PASSWD
+    );
+    isVerified =
+      sigValid &&
+      isValidSslValidationResponse(
+        {
+          status: payload.status,
+          amount: payload.amount,
+          tran_id: payload.tran_id,
+          currency: payload.currency_type || payload.currency,
+        },
+        { tranId: tx.tranId, amount: tx.amount, currency: tx.currency }
+      );
+  }
 
   if (!isVerified) {
     await processPaymentFailureOrCancel(tranId, 'FAILED', sanitizedPayload);

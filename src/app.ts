@@ -26,7 +26,18 @@ export function createApp(): Application {
   app.use(helmet());
 
   const allowedOrigins = env.CLIENT_URL.split(',').map((origin) => origin.trim());
-  app.use(
+  const sslCallbackPaths = new Set([
+    '/api/v1/payments/ssl/success',
+    '/api/v1/payments/ssl/fail',
+    '/api/v1/payments/ssl/cancel',
+    '/api/v1/payments/ssl/ipn',
+  ]);
+
+  app.use((req, res, next) => {
+    if (sslCallbackPaths.has(req.path)) {
+      cors({ origin: true, credentials: false })(req, res, next);
+      return;
+    }
     cors({
       origin: (origin, callback) => {
         if (!origin || allowedOrigins.includes(origin)) {
@@ -36,8 +47,8 @@ export function createApp(): Application {
         callback(new Error(`Origin ${origin} not allowed by CORS`));
       },
       credentials: true,
-    })
-  );
+    })(req, res, next);
+  });
 
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: true, limit: '1mb' }));
