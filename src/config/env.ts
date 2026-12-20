@@ -5,7 +5,7 @@ dotenv.config();
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().int().positive().default(5000),
+  PORT: z.coerce.number().int().positive().default(4000),
   CLIENT_URL: z.string().default('http://localhost:3000'),
 
   MONGODB_URI: z.string().default('mongodb://localhost:27017'),
@@ -25,7 +25,7 @@ const envSchema = z.object({
     .optional()
     .default('false')
     .transform((v) => v === 'true'),
-  SERVER_PUBLIC_URL: z.string().default('http://localhost:5000'),
+  SERVER_PUBLIC_URL: z.string().default('http://localhost:4000'),
 
   CLOUDINARY_CLOUD_NAME: z.string().optional().default(''),
   CLOUDINARY_API_KEY: z.string().optional().default(''),
