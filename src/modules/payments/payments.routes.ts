@@ -38,26 +38,42 @@ router.post(
   })
 );
 
-const handleSslSuccess = asyncHandler(async (req: Request, res: Response) => {
+const handleSslSuccess = async (req: Request, res: Response): Promise<void> => {
   const payload = extractCallbackPayload(req);
-  const result = await paymentsService.processPaymentSuccess(payload);
-  const targetPath = result.status === 'PAID' ? '/success' : '/fail';
-  res.redirect(`${env.CLIENT_URL}${targetPath}?tranId=${encodeURIComponent(result.tranId)}`);
-});
+  const fallbackTranId = payload.tran_id || '';
+  try {
+    const result = await paymentsService.processPaymentSuccess(payload);
+    const targetPath = result.status === 'PAID' ? '/payment/success' : '/payment/fail';
+    res.redirect(303, `${env.CLIENT_URL}${targetPath}?tranId=${encodeURIComponent(result.tranId)}`);
+  } catch {
+    res.redirect(
+      303,
+      `${env.CLIENT_URL}/payment/fail?tranId=${encodeURIComponent(fallbackTranId)}`
+    );
+  }
+};
 
-const handleSslFail = asyncHandler(async (req: Request, res: Response) => {
+const handleSslFail = async (req: Request, res: Response): Promise<void> => {
   const payload = extractCallbackPayload(req);
   const tranId = payload.tran_id || '';
-  await paymentsService.processPaymentFailureOrCancel(tranId, 'FAILED', payload);
-  res.redirect(`${env.CLIENT_URL}/fail?tranId=${encodeURIComponent(tranId)}`);
-});
+  try {
+    await paymentsService.processPaymentFailureOrCancel(tranId, 'FAILED', payload);
+  } catch {
+    // Always return customer to frontend fail page even if callback lookup fails
+  }
+  res.redirect(303, `${env.CLIENT_URL}/payment/fail?tranId=${encodeURIComponent(tranId)}`);
+};
 
-const handleSslCancel = asyncHandler(async (req: Request, res: Response) => {
+const handleSslCancel = async (req: Request, res: Response): Promise<void> => {
   const payload = extractCallbackPayload(req);
   const tranId = payload.tran_id || '';
-  await paymentsService.processPaymentFailureOrCancel(tranId, 'CANCELLED', payload);
-  res.redirect(`${env.CLIENT_URL}/cancel?tranId=${encodeURIComponent(tranId)}`);
-});
+  try {
+    await paymentsService.processPaymentFailureOrCancel(tranId, 'CANCELLED', payload);
+  } catch {
+    // Always return customer to frontend cancel page even if callback lookup fails
+  }
+  res.redirect(303, `${env.CLIENT_URL}/payment/cancel?tranId=${encodeURIComponent(tranId)}`);
+};
 
 router.post('/ssl/success', handleSslSuccess);
 router.get('/ssl/success', handleSslSuccess);
