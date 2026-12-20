@@ -1,14 +1,54 @@
-import { ObjectId } from 'mongodb';
 import { getDb } from '../../config/db';
 import { env } from '../../config/env';
-import { OrderDocument, TransactionDocument, UserDocument } from '../../types';
+import { OrderDocument, ProductDocument, TransactionDocument, UserDocument } from '../../types';
 import { AppError } from '../../utils/AppError';
 import { clearCart } from '../cart/cart.service';
 
-function getSslBaseUrl(): string {
-  return env.SSLCOMMERZ_IS_LIVE
-    ? 'https://securepay.sslcommerz.com'
-    : 'https://sandbox.sslcommerz.com';
+const SSL_SANDBOX_BASE_URL = 'https://sandbox.sslcommerz.com';
+
+function getSslSandboxUrl(): string {
+  if (env.SSLCOMMERZ_IS_LIVE) {
+    throw new AppError('Live SSLCommerz mode is disabled; Sandbox mode only is enforced.', 400);
+  }
+  return SSL_SANDBOX_BASE_URL;
+}
+
+export function isValidSslValidationResponse(
+  data: { status?: string; amount?: string | number; tran_id?: string; currency?: string },
+  expected: { tranId: string; amount: number; currency: string }
+): boolean {
+  const validStatus = data.status === 'VALID' || data.status === 'VALIDATED';
+  const paidAmount = Number(data.amount ?? 0);
+  const amountMatches = Math.abs(paidAmount - expected.amount) < 0.05;
+  const tranMatches = !data.tran_id || data.tran_id === expected.tranId;
+  const currencyMatches =
+    !data.currency || data.currency.toUpperCase() === expected.currency.toUpperCase();
+
+  return validStatus && amountMatches && tranMatches && currencyMatches;
+}
+
+function sanitizeGatewayPayload(payload: Record<string, string>): Record<string, string> {
+  const blockedKeys = new Set(['store_id', 'store_passwd']);
+  const sanitized: Record<string, string> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (!blockedKeys.has(key.toLowerCase())) {
+      sanitized[key] = String(value);
+    }
+  }
+  return sanitized;
+}
+
+async function restoreOrderInventory(orders: OrderDocument[]): Promise<void> {
+  const productsCol = getDb().collection<ProductDocument>('products');
+  const updates = orders.flatMap((order) =>
+    order.items.map((item) =>
+      productsCol.updateOne(
+        { _id: item.productId },
+        { $inc: { stockQty: item.quantity }, $set: { updatedAt: new Date() } }
+      )
+    )
+  );
+  await Promise.all(updates);
 }
 
 export async function initSslCommerzPayment(tranId: string, userId: string) {
@@ -16,6 +56,7 @@ export async function initSslCommerzPayment(tranId: string, userId: string) {
     throw new AppError('SSLCommerz gateway credentials are not configured', 503);
   }
 
+  const baseUrl = getSslSandboxUrl();
   const db = getDb();
   const tx = await db.collection<TransactionDocument>('transactions').findOne({ tranId });
   if (!tx) throw new AppError('Transaction not found', 404);
@@ -59,7 +100,7 @@ export async function initSslCommerzPayment(tranId: string, userId: string) {
     ship_country: 'Bangladesh',
   });
 
-  const response = await fetch(`${getSslBaseUrl()}/gwprocess/v4/api.php`, {
+  const response = await fetch(`${baseUrl}/gwprocess/v4/api.php`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: form.toString(),
@@ -78,12 +119,16 @@ export async function initSslCommerzPayment(tranId: string, userId: string) {
   return { gatewayPageUrl: data.GatewayPageURL, tranId: tx.tranId };
 }
 
-async function verifyWithSslValidationApi(valId: string, expectedAmount: number): Promise<boolean> {
+async function verifyWithSslValidationApi(
+  valId: string,
+  expected: { tranId: string; amount: number; currency: string }
+): Promise<boolean> {
   if (!valId || !env.SSLCOMMERZ_STORE_ID || !env.SSLCOMMERZ_STORE_PASSWD) {
     return false;
   }
 
-  const url = new URL(`${getSslBaseUrl()}/validator/api/validationserverAPI.php`);
+  const baseUrl = getSslSandboxUrl();
+  const url = new URL(`${baseUrl}/validator/api/validationserverAPI.php`);
   url.searchParams.set('val_id', valId);
   url.searchParams.set('store_id', env.SSLCOMMERZ_STORE_ID);
   url.searchParams.set('store_passwd', env.SSLCOMMERZ_STORE_PASSWD);
@@ -92,10 +137,14 @@ async function verifyWithSslValidationApi(valId: string, expectedAmount: number)
   const response = await fetch(url.toString());
   if (!response.ok) return false;
 
-  const data = (await response.json()) as { status?: string; amount?: string };
-  const validStatus = data.status === 'VALID' || data.status === 'VALIDATED';
-  const paidAmount = Number(data.amount ?? 0);
-  return validStatus && Math.abs(paidAmount - expectedAmount) < 0.05;
+  const data = (await response.json()) as {
+    status?: string;
+    amount?: string;
+    tran_id?: string;
+    currency?: string;
+  };
+
+  return isValidSslValidationResponse(data, expected);
 }
 
 export async function processPaymentSuccess(payload: Record<string, string>) {
@@ -113,28 +162,36 @@ export async function processPaymentSuccess(payload: Record<string, string>) {
     return { tranId, status: 'PAID' as const };
   }
 
-  const isVerified = await verifyWithSslValidationApi(valId, tx.amount);
+  const sanitizedPayload = sanitizeGatewayPayload(payload);
+  const isVerified = await verifyWithSslValidationApi(valId, {
+    tranId: tx.tranId,
+    amount: tx.amount,
+    currency: tx.currency,
+  });
+
   if (!isVerified) {
-    await txCol.updateOne(
-      { _id: tx._id },
-      { $set: { status: 'FAILED', gatewayResponse: payload, updatedAt: new Date() } }
-    );
+    await processPaymentFailureOrCancel(tranId, 'FAILED', sanitizedPayload);
     return { tranId, status: 'FAILED' as const };
   }
 
   const now = new Date();
-  await txCol.updateOne(
-    { _id: tx._id },
+  const updatedTx = await txCol.findOneAndUpdate(
+    { _id: tx._id, status: { $ne: 'PAID' } },
     {
       $set: {
         status: 'PAID',
         valId,
-        gatewayResponse: payload,
+        gatewayResponse: sanitizedPayload,
         paidAt: now,
         updatedAt: now,
       },
-    }
+    },
+    { returnDocument: 'after' }
   );
+
+  if (!updatedTx) {
+    return { tranId, status: 'PAID' as const };
+  }
 
   await db.collection<OrderDocument>('orders').updateMany(
     { _id: { $in: tx.orderIds } },
@@ -152,19 +209,35 @@ export async function processPaymentFailureOrCancel(
 ) {
   if (!tranId) return;
   const db = getDb();
-  const tx = await db.collection<TransactionDocument>('transactions').findOne({ tranId });
-  if (!tx || tx.status === 'PAID') return;
-
+  const txCol = db.collection<TransactionDocument>('transactions');
   const now = new Date();
-  await db.collection<TransactionDocument>('transactions').updateOne(
-    { _id: tx._id },
-    { $set: { status: outcome, gatewayResponse: payload, updatedAt: now } }
+
+  // Atomic & idempotent transition: only restore inventory when transitioning from INITIATED
+  const transitionedTx = await txCol.findOneAndUpdate(
+    { tranId, status: 'INITIATED' },
+    {
+      $set: {
+        status: outcome,
+        gatewayResponse: sanitizeGatewayPayload(payload),
+        updatedAt: now,
+      },
+    },
+    { returnDocument: 'before' }
   );
 
-  await db.collection<OrderDocument>('orders').updateMany(
-    { _id: { $in: tx.orderIds } },
-    { $set: { paymentStatus: outcome, updatedAt: now } }
+  if (!transitionedTx) return;
+
+  const ordersCol = db.collection<OrderDocument>('orders');
+  const orders = await ordersCol
+    .find({ _id: { $in: transitionedTx.orderIds } })
+    .toArray();
+
+  await ordersCol.updateMany(
+    { _id: { $in: transitionedTx.orderIds } },
+    { $set: { paymentStatus: outcome, orderStatus: 'CANCELLED', updatedAt: now } }
   );
+
+  await restoreOrderInventory(orders);
 }
 
 export async function getTransactionVerification(tranId: string, userId: string, role: string) {

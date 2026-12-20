@@ -12,6 +12,17 @@ const initPaymentSchema = z.object({
   tranId: z.string().min(1),
 });
 
+function extractCallbackPayload(req: Request): Record<string, string> {
+  const source = Object.keys(req.body ?? {}).length > 0 ? req.body : req.query;
+  const payload: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source ?? {})) {
+    if (value !== undefined && value !== null) {
+      payload[key] = String(value);
+    }
+  }
+  return payload;
+}
+
 const router = Router();
 
 router.post(
@@ -27,37 +38,40 @@ router.post(
   })
 );
 
-router.post(
-  '/ssl/success',
-  asyncHandler(async (req: Request, res: Response) => {
-    const result = await paymentsService.processPaymentSuccess(req.body ?? {});
-    const targetPath = result.status === 'PAID' ? '/success' : '/fail';
-    res.redirect(`${env.CLIENT_URL}${targetPath}?tranId=${encodeURIComponent(result.tranId)}`);
-  })
-);
+const handleSslSuccess = asyncHandler(async (req: Request, res: Response) => {
+  const payload = extractCallbackPayload(req);
+  const result = await paymentsService.processPaymentSuccess(payload);
+  const targetPath = result.status === 'PAID' ? '/success' : '/fail';
+  res.redirect(`${env.CLIENT_URL}${targetPath}?tranId=${encodeURIComponent(result.tranId)}`);
+});
 
-router.post(
-  '/ssl/fail',
-  asyncHandler(async (req: Request, res: Response) => {
-    const tranId = String(req.body?.tran_id || '');
-    await paymentsService.processPaymentFailureOrCancel(tranId, 'FAILED', req.body ?? {});
-    res.redirect(`${env.CLIENT_URL}/fail?tranId=${encodeURIComponent(tranId)}`);
-  })
-);
+const handleSslFail = asyncHandler(async (req: Request, res: Response) => {
+  const payload = extractCallbackPayload(req);
+  const tranId = payload.tran_id || '';
+  await paymentsService.processPaymentFailureOrCancel(tranId, 'FAILED', payload);
+  res.redirect(`${env.CLIENT_URL}/fail?tranId=${encodeURIComponent(tranId)}`);
+});
 
-router.post(
-  '/ssl/cancel',
-  asyncHandler(async (req: Request, res: Response) => {
-    const tranId = String(req.body?.tran_id || '');
-    await paymentsService.processPaymentFailureOrCancel(tranId, 'CANCELLED', req.body ?? {});
-    res.redirect(`${env.CLIENT_URL}/cancel?tranId=${encodeURIComponent(tranId)}`);
-  })
-);
+const handleSslCancel = asyncHandler(async (req: Request, res: Response) => {
+  const payload = extractCallbackPayload(req);
+  const tranId = payload.tran_id || '';
+  await paymentsService.processPaymentFailureOrCancel(tranId, 'CANCELLED', payload);
+  res.redirect(`${env.CLIENT_URL}/cancel?tranId=${encodeURIComponent(tranId)}`);
+});
+
+router.post('/ssl/success', handleSslSuccess);
+router.get('/ssl/success', handleSslSuccess);
+
+router.post('/ssl/fail', handleSslFail);
+router.get('/ssl/fail', handleSslFail);
+
+router.post('/ssl/cancel', handleSslCancel);
+router.get('/ssl/cancel', handleSslCancel);
 
 router.post(
   '/ssl/ipn',
   asyncHandler(async (req: Request, res: Response) => {
-    const result = await paymentsService.processPaymentSuccess(req.body ?? {});
+    const result = await paymentsService.processPaymentSuccess(extractCallbackPayload(req));
     sendSuccess(res, result, 'IPN processed');
   })
 );
