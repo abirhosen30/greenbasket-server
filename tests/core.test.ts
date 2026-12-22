@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createApp } from '../src/app';
+import { env } from '../src/config/env';
 import { registerSchema } from '../src/modules/auth/auth.validator';
 import { checkoutSchema } from '../src/modules/orders/orders.validator';
 import { createProductSchema } from '../src/modules/products/products.validator';
@@ -136,6 +137,63 @@ test('Express app enforces auth, validation, and 404 contracts', async () => {
     const notFoundRes = await fetch(`${baseUrl}/does-not-exist`);
     assert.equal(notFoundRes.status, 404);
   } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('CORS handles allowed origins (including trailing slash normalization) and rejects disallowed origins with 403', async () => {
+  const originalClientUrl = env.CLIENT_URL;
+  env.CLIENT_URL = 'https://greenbasket-client-ashen.vercel.app/';
+
+  const app = createApp();
+  const server = app.listen(0);
+
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Unexpected server address');
+    }
+    const baseUrl = `http://127.0.0.1:${address.port}/api/v1`;
+
+    const preflightRes = await fetch(`${baseUrl}/auth/google`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://greenbasket-client-ashen.vercel.app',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Content-Type',
+      },
+    });
+    assert.equal(preflightRes.status, 204);
+    assert.equal(
+      preflightRes.headers.get('access-control-allow-origin'),
+      'https://greenbasket-client-ashen.vercel.app',
+    );
+    assert.equal(preflightRes.headers.get('access-control-allow-credentials'), 'true');
+
+    const healthRes = await fetch(`${baseUrl}/health`, {
+      headers: {
+        Origin: 'https://greenbasket-client-ashen.vercel.app',
+      },
+    });
+    assert.equal(healthRes.status, 200);
+    assert.equal(
+      healthRes.headers.get('access-control-allow-origin'),
+      'https://greenbasket-client-ashen.vercel.app',
+    );
+
+    const blockedRes = await fetch(`${baseUrl}/auth/google`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://evil.example.com',
+        'Access-Control-Request-Method': 'POST',
+      },
+    });
+    assert.equal(blockedRes.status, 403);
+    const blockedJson = (await blockedRes.json()) as { success: boolean; message: string };
+    assert.equal(blockedJson.success, false);
+    assert.match(blockedJson.message, /not allowed by CORS/);
+  } finally {
+    env.CLIENT_URL = originalClientUrl;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

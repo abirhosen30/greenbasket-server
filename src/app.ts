@@ -18,6 +18,7 @@ import { storeRoutes } from './modules/stores/stores.routes';
 import { uploadRoutes } from './modules/uploads/uploads.routes';
 import { userRoutes } from './modules/users/users.routes';
 import { sendSuccess } from './utils/apiResponse';
+import { AppError } from './utils/AppError';
 
 export function createApp(): Application {
   const app = express();
@@ -25,7 +26,9 @@ export function createApp(): Application {
   app.set('trust proxy', 1);
   app.use(helmet());
 
-  const allowedOrigins = env.CLIENT_URL.split(',').map((origin) => origin.trim());
+  const allowedOrigins = env.CLIENT_URL.split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
   const sslCallbackPaths = new Set([
     '/api/v1/payments/ssl/success',
     '/api/v1/payments/ssl/fail',
@@ -33,21 +36,27 @@ export function createApp(): Application {
     '/api/v1/payments/ssl/ipn',
   ]);
 
+  const sslCallbackCors = cors({ origin: true, credentials: false });
+  const appCors = cors({
+    origin: (origin, callback) => {
+      const normalizedOrigin = origin?.replace(/\/+$/, '');
+      if (!normalizedOrigin || allowedOrigins.includes(normalizedOrigin)) {
+        callback(null, true);
+        return;
+      }
+      callback(new AppError(`Origin ${origin} not allowed by CORS`, 403));
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  });
+
   app.use((req, res, next) => {
     if (sslCallbackPaths.has(req.path)) {
-      cors({ origin: true, credentials: false })(req, res, next);
+      sslCallbackCors(req, res, next);
       return;
     }
-    cors({
-      origin: (origin, callback) => {
-        if (!origin || allowedOrigins.includes(origin)) {
-          callback(null, true);
-          return;
-        }
-        callback(new Error(`Origin ${origin} not allowed by CORS`));
-      },
-      credentials: true,
-    })(req, res, next);
+    appCors(req, res, next);
   });
 
   app.use(express.json({ limit: '1mb' }));
