@@ -5,6 +5,7 @@ import { env } from '../src/config/env';
 import { registerSchema } from '../src/modules/auth/auth.validator';
 import { checkoutSchema } from '../src/modules/orders/orders.validator';
 import { createProductSchema } from '../src/modules/products/products.validator';
+import { updateProfileSchema } from '../src/modules/users/users.routes';
 import {
   comparePassword,
   hashPassword,
@@ -196,4 +197,30 @@ test('CORS handles allowed origins (including trailing slash normalization) and 
     env.CLIENT_URL = originalClientUrl;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('updateProfileSchema treats empty photoUrl as omitted while still validating non-empty URLs', () => {
+  const withEmptyPhoto = updateProfileSchema.safeParse({
+    name: 'Nadia Rahman',
+    photoUrl: '   ',
+  });
+  assert.equal(withEmptyPhoto.success, true);
+  if (withEmptyPhoto.success) {
+    assert.equal(withEmptyPhoto.data.photoUrl, undefined);
+  }
+
+  const withValidPhoto = updateProfileSchema.safeParse({
+    name: 'Nadia Rahman',
+    photoUrl: 'https://example.com/avatar.png',
+  });
+  assert.equal(withValidPhoto.success, true);
+  if (withValidPhoto.success) {
+    assert.equal(withValidPhoto.data.photoUrl, 'https://example.com/avatar.png');
+  }
+
+  const withInvalidPhoto = updateProfileSchema.safeParse({
+    name: 'Nadia Rahman',
+    photoUrl: 'not-a-valid-url',
+  });
+  assert.equal(withInvalidPhoto.success, false);
 });

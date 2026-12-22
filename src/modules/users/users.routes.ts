@@ -9,9 +9,14 @@ import { AppError } from '../../utils/AppError';
 import { sendSuccess } from '../../utils/apiResponse';
 import { asyncHandler } from '../../utils/asyncHandler';
 
-const updateProfileSchema = z.object({
+export const updateProfileSchema = z.object({
   name: z.string().trim().min(2).max(80).optional(),
-  photoUrl: z.string().trim().url('Photo URL must be valid').optional(),
+  photoUrl: z
+    .string()
+    .trim()
+    .transform((val) => (val === '' ? undefined : val))
+    .pipe(z.string().url('Photo URL must be valid').optional())
+    .optional(),
   phone: z.string().trim().max(30).optional(),
   address: z.string().trim().max(300).optional(),
 });
@@ -47,8 +52,15 @@ router.patch(
   authenticate,
   validate({ body: updateProfileSchema }),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const { photoUrl, ...rest } = req.body as {
+      name?: string;
+      photoUrl?: string;
+      phone?: string;
+      address?: string;
+    };
     const updates = {
-      ...req.body,
+      ...rest,
+      ...(photoUrl ? { photoUrl } : {}),
       updatedAt: new Date(),
     };
 
