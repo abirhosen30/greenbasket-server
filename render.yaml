@@ -23,6 +23,10 @@ services:
         sync: false
       - key: JWT_REFRESH_SECRET
         sync: false
+      - key: JWT_ACCESS_EXPIRES_IN
+        value: 30m
+      - key: JWT_REFRESH_EXPIRES_IN
+        value: 7d
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: SSLCOMMERZ_STORE_ID
