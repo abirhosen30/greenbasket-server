@@ -16,9 +16,25 @@ function getCookieOptions(maxAgeMs: number): CookieOptions {
   };
 }
 
+function parseDurationMs(value: string, fallbackMs: number): number {
+  const match = /^(\d+)([smhd])$/.exec(value.trim());
+  if (!match) return fallbackMs;
+  const amount = Number(match[1]);
+  const unit = match[2];
+  const multipliers: Record<string, number> = {
+    s: 1000,
+    m: 60 * 1000,
+    h: 60 * 60 * 1000,
+    d: 24 * 60 * 60 * 1000,
+  };
+  return amount * (multipliers[unit] ?? 1000);
+}
+
 function setAuthCookies(res: Response, accessToken: string, refreshToken: string): void {
-  res.cookie('gb_access_token', accessToken, getCookieOptions(15 * 60 * 1000));
-  res.cookie('gb_refresh_token', refreshToken, getCookieOptions(7 * 24 * 60 * 60 * 1000));
+  const accessMs = parseDurationMs(env.JWT_ACCESS_EXPIRES_IN, 30 * 60 * 1000);
+  const refreshMs = parseDurationMs(env.JWT_REFRESH_EXPIRES_IN, 7 * 24 * 60 * 60 * 1000);
+  res.cookie('gb_access_token', accessToken, getCookieOptions(accessMs));
+  res.cookie('gb_refresh_token', refreshToken, getCookieOptions(refreshMs));
 }
 
 function clearAuthCookies(res: Response): void {
@@ -54,6 +70,19 @@ export const logout = asyncHandler(async (req: Request, res: Response) => {
   await authService.logoutSession(req.cookies?.gb_refresh_token);
   clearAuthCookies(res);
   sendSuccess(res, null, 'Logged out successfully');
+});
+
+export const refresh = asyncHandler(async (req: Request, res: Response) => {
+  try {
+    const { user, accessToken, refreshToken } = await authService.refreshAuthSession(
+      req.cookies?.gb_refresh_token
+    );
+    setAuthCookies(res, accessToken, refreshToken);
+    sendSuccess(res, { user }, 'Session refreshed');
+  } catch (error) {
+    clearAuthCookies(res);
+    throw error;
+  }
 });
 
 export const me = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {

@@ -54,7 +54,7 @@ function signAccessToken(user: UserDocument): string {
 }
 
 function signRefreshToken(userId: string): string {
-  return jwt.sign({ userId }, env.JWT_REFRESH_SECRET, {
+  return jwt.sign({ userId, jti: crypto.randomUUID() }, env.JWT_REFRESH_SECRET, {
     expiresIn: env.JWT_REFRESH_EXPIRES_IN as SignOptions['expiresIn'],
   });
 }
@@ -238,6 +238,68 @@ export async function logoutSession(refreshToken?: string): Promise<void> {
   if (!refreshToken) return;
   const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
   await getDb().collection<SessionDocument>('sessions').deleteOne({ tokenHash });
+}
+
+export async function refreshAuthSession(refreshToken?: string): Promise<{
+  user: PublicUser;
+  accessToken: string;
+  refreshToken: string;
+}> {
+  if (!refreshToken) {
+    throw new AppError('Refresh token is required', 401);
+  }
+
+  const tokenHash = crypto.createHash('sha256').update(refreshToken).digest('hex');
+  const db = getDb();
+  const sessionsCol = db.collection<SessionDocument>('sessions');
+
+  let decoded: { userId?: string };
+  try {
+    decoded = jwt.verify(refreshToken, env.JWT_REFRESH_SECRET) as { userId?: string };
+  } catch {
+    await sessionsCol.deleteOne({ tokenHash });
+    throw new AppError('Invalid or expired refresh token', 401);
+  }
+
+  if (!decoded.userId || !ObjectId.isValid(decoded.userId)) {
+    throw new AppError('Invalid refresh token payload', 401);
+  }
+
+  const userObjId = new ObjectId(decoded.userId);
+  const existingSession = await sessionsCol.findOneAndDelete({
+    tokenHash,
+    userId: userObjId,
+  });
+
+  if (!existingSession) {
+    throw new AppError('Session has been revoked or already rotated', 401);
+  }
+
+  if (existingSession.expiresAt <= new Date()) {
+    throw new AppError('Refresh session expired', 401);
+  }
+
+  const user = await db.collection<UserDocument>('users').findOne({ _id: userObjId });
+  if (!user) {
+    throw new AppError('User account no longer exists', 401);
+  }
+  if (!user.isActive) {
+    throw new AppError('Your account has been deactivated. Contact administrator.', 403);
+  }
+
+  const newAccessToken = signAccessToken(user);
+  const newRefreshToken = signRefreshToken(user._id!.toHexString());
+  await createSession(user._id!, newRefreshToken);
+
+  const store = user.storeId
+    ? await db.collection<StoreDocument>('stores').findOne({ _id: user.storeId })
+    : null;
+
+  return {
+    user: toPublicUser(user, store?.name),
+    accessToken: newAccessToken,
+    refreshToken: newRefreshToken,
+  };
 }
 
 export async function getAuthenticatedProfile(userId: string): Promise<PublicUser> {

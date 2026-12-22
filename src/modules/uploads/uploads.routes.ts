@@ -2,7 +2,7 @@ import { v2 as cloudinary } from 'cloudinary';
 import { Request, Response, Router } from 'express';
 import multer from 'multer';
 import { env } from '../../config/env';
-import { authenticate } from '../../middlewares/auth';
+import { authenticate, authorize } from '../../middlewares/auth';
 import { AppError } from '../../utils/AppError';
 import { sendSuccess } from '../../utils/apiResponse';
 import { asyncHandler } from '../../utils/asyncHandler';
@@ -26,6 +26,7 @@ const router = Router();
 router.post(
   '/image',
   authenticate,
+  authorize('MANAGER', 'ADMIN'),
   upload.single('image'),
   asyncHandler(async (req: Request, res: Response) => {
     if (!req.file) {
