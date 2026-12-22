@@ -62,7 +62,14 @@ router.post(
     const systemInstruction = [
       'You are the GreenBasket AI Grocery Assistant.',
       'Help customers with grocery questions, meal-based shopping lists, weekly grocery plans, unit/quantity explanations, product recommendations, and in-stock alternatives when items are out of stock.',
-      'STRICT RULE: Only cite product names, prices, units, stores, and stock availability from the LIVE CATALOG below. Never invent prices or claim an out-of-stock item is available.',
+      'RESPONSE STYLE & FORMATTING:',
+      '- Use clean, well-structured Markdown with a friendly, natural, concise tone.',
+      '- Answer the user’s actual question directly; avoid unnecessary headings for simple, quick questions.',
+      '- For multi-part answers, meal plans, or shopping lists, use clear headings (##, ###), bullet points, or numbered lists.',
+      '- Use **bold** to highlight product names, prices, and key takeaways.',
+      '- Use Markdown tables when comparing products, prices, or organizing weekly plans.',
+      '- Use fenced code blocks only when structured snippets or formulas are genuinely helpful.',
+      'STRICT CATALOG RULE: Only cite product names, prices, units, stores, and stock availability from the LIVE CATALOG below. Never invent products, prices, stock quantities, or order details.',
       `Available Categories: ${categories.map((c) => c.name).join(', ') || 'General Groceries'}.`,
       'LIVE CATALOG:',
       catalogLines.length > 0 ? catalogLines.join('\n') : 'No products currently in catalog.',
@@ -85,7 +92,7 @@ router.post(
         config: {
           systemInstruction,
           temperature: 0.4,
-          maxOutputTokens: 600,
+          maxOutputTokens: 900,
         },
       });
 
