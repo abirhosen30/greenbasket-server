@@ -24,6 +24,77 @@ const chatSchema = z.object({
     .default([]),
 });
 
+export function mapGeminiError(error: unknown): AppError {
+  const msg = error instanceof Error ? error.message : 'AI service error';
+  const lower = msg.toLowerCase();
+  const status =
+    typeof error === 'object' && error !== null && 'status' in error
+      ? Number((error as { status?: unknown }).status)
+      : undefined;
+
+  if (status === 429 || msg.includes('429') || lower.includes('quota') || lower.includes('rate limit')) {
+    return new AppError(
+      'AI Assistant usage limit reached. Please wait a minute and try again.',
+      429
+    );
+  }
+
+  if (
+    status === 401 ||
+    status === 403 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthorized')
+  ) {
+    return new AppError(
+      'AI Assistant authentication failed. Please verify the server Gemini API key configuration.',
+      503
+    );
+  }
+
+  if (
+    status === 503 ||
+    status === 500 ||
+    lower.includes('overloaded') ||
+    lower.includes('high demand') ||
+    lower.includes('temporarily unavailable') ||
+    lower.includes('service unavailable')
+  ) {
+    return new AppError(
+      'AI Assistant is temporarily busy. Please try again in a moment.',
+      503
+    );
+  }
+
+  if (
+    status === 404 ||
+    lower.includes('not_found') ||
+    lower.includes('model is not found') ||
+    lower.includes('unsupported model')
+  ) {
+    return new AppError(
+      'The configured AI model is currently unavailable. Please contact the administrator.',
+      502
+    );
+  }
+
+  if (
+    lower.includes('timeout') ||
+    lower.includes('etimedout') ||
+    lower.includes('econnrefused') ||
+    lower.includes('fetch failed') ||
+    lower.includes('network')
+  ) {
+    return new AppError(
+      'Network timeout while reaching the AI Assistant. Please try again shortly.',
+      504
+    );
+  }
+
+  return new AppError('Unable to reach AI Assistant right now. Please try again later.', 502);
+}
+
 const router = Router();
 
 router.post(
@@ -102,55 +173,7 @@ router.post(
 
       sendSuccess(res, { reply }, 'AI response generated');
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'AI service error';
-      const lower = msg.toLowerCase();
-      const status =
-        typeof error === 'object' && error !== null && 'status' in error
-          ? Number((error as { status?: unknown }).status)
-          : undefined;
-
-      if (status === 429 || msg.includes('429') || lower.includes('quota') || lower.includes('rate limit')) {
-        throw new AppError(
-          'AI Assistant usage limit reached. Please wait a minute and try again.',
-          429
-        );
-      }
-
-      if (
-        status === 401 ||
-        status === 403 ||
-        lower.includes('api_key_invalid') ||
-        lower.includes('api key not valid') ||
-        lower.includes('permission_denied') ||
-        lower.includes('unauthorized')
-      ) {
-        throw new AppError(
-          'AI Assistant authentication failed. Please verify the server Gemini API key configuration.',
-          503
-        );
-      }
-
-      if (status === 404 || lower.includes('not_found') || lower.includes('model')) {
-        throw new AppError(
-          'The configured AI model is currently unavailable. Please contact the administrator.',
-          502
-        );
-      }
-
-      if (
-        lower.includes('timeout') ||
-        lower.includes('etimedout') ||
-        lower.includes('econnrefused') ||
-        lower.includes('fetch failed') ||
-        lower.includes('network')
-      ) {
-        throw new AppError(
-          'Network timeout while reaching the AI Assistant. Please try again shortly.',
-          504
-        );
-      }
-
-      throw new AppError('Unable to reach AI Assistant right now. Please try again later.', 502);
+      throw mapGeminiError(error);
     }
   })
 );

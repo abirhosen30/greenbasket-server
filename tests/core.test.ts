@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createApp } from '../src/app';
 import { env } from '../src/config/env';
+import { mapGeminiError } from '../src/modules/ai/ai.routes';
 import { registerSchema } from '../src/modules/auth/auth.validator';
 import { checkoutSchema } from '../src/modules/orders/orders.validator';
 import { createProductSchema } from '../src/modules/products/products.validator';
@@ -223,4 +224,45 @@ test('updateProfileSchema treats empty photoUrl as omitted while still validatin
     photoUrl: 'not-a-valid-url',
   });
   assert.equal(withInvalidPhoto.success, false);
+});
+
+test('mapGeminiError classifies transient 503/500 overloads separately from 404 model-not-found errors', () => {
+  const overload503 = Object.assign(new Error('The model is overloaded. Please try again later.'), {
+    status: 503,
+  });
+  const mapped503 = mapGeminiError(overload503);
+  assert.equal(mapped503.statusCode, 503);
+  assert.equal(mapped503.message, 'AI Assistant is temporarily busy. Please try again in a moment.');
+
+  const overload500 = Object.assign(new Error('Internal error: model temporarily overloaded'), {
+    status: 500,
+  });
+  const mapped500 = mapGeminiError(overload500);
+  assert.equal(mapped500.statusCode, 503);
+  assert.equal(mapped500.message, 'AI Assistant is temporarily busy. Please try again in a moment.');
+
+  const notFound404 = Object.assign(new Error('models/bad-model is not found (NOT_FOUND)'), {
+    status: 404,
+  });
+  const mapped404 = mapGeminiError(notFound404);
+  assert.equal(mapped404.statusCode, 502);
+  assert.equal(
+    mapped404.message,
+    'The configured AI model is currently unavailable. Please contact the administrator.',
+  );
+
+  const rateLimit429 = Object.assign(new Error('Resource has been exhausted (429)'), {
+    status: 429,
+  });
+  const mapped429 = mapGeminiError(rateLimit429);
+  assert.equal(mapped429.statusCode, 429);
+
+  const auth401 = Object.assign(new Error('API_KEY_INVALID'), { status: 401 });
+  const mapped401 = mapGeminiError(auth401);
+  assert.equal(mapped401.statusCode, 503);
+  assert.match(mapped401.message, /authentication failed/i);
+
+  const timeoutErr = new Error('fetch failed: ETIMEDOUT');
+  const mappedTimeout = mapGeminiError(timeoutErr);
+  assert.equal(mappedTimeout.statusCode, 504);
 });
